@@ -1,0 +1,33 @@
+CHIMP LIVE — PROJETO NETLIFY
+
+IMPORTANTE
+Este projeto contém o site (index.html) e o backend WebSocket (netlify/server/index.mjs).
+Não é apenas um HTML solto. O HTML captura a tela pelo navegador; o servidor Netlify coordena a sinalização WebRTC e o chat.
+
+COMO PUBLICAR
+1. Extraia este ZIP mantendo a estrutura de pastas.
+2. Coloque a pasta/projeto em um repositório Git (GitHub, GitLab ou Bitbucket).
+3. No Netlify, crie um novo site importando esse repositório.
+4. Build command: deixe vazio.
+5. Publish directory: .
+6. Confirme que o projeto usa Node.js 24 ou superior.
+7. O Netlify precisa reconhecer o Netlify Server (Early Access) para compilar netlify/server/index.mjs.
+8. Depois do deploy, abra o endereço do site. Para transmitir, acrescente ?host=1 ao final do endereço.
+   Exemplo: https://SEU-SITE.netlify.app/?host=1
+   Os espectadores entram no endereço normal, sem ?host=1.
+
+COMO USAR
+- Na página com ?host=1, clique em INICIAR LIVE e permita compartilhar a tela.
+- Espectadores abrem a URL normal e assistem; o chat fica disponível.
+- Ao encerrar a captura ou fechar a conexão do transmissor, o site volta para “Não estou em live :(”.
+
+LIMITAÇÕES IMPORTANTES
+- Netlify Server está em Early Access; disponibilidade e limites podem mudar.
+- A implementação usa estado em memória e funciona melhor enquanto o Netlify mantém o servidor em uma única instância. A documentação informa limite de instâncias no Early Access, que varia conforme plano.
+- O vídeo usa WebRTC direto entre transmissor e espectadores com servidores STUN públicos. Algumas redes/NATs podem bloquear conexões diretas; sem um servidor TURN, nesses casos o vídeo pode não conectar.
+- O áudio da tela/aba depende das opções que o navegador oferece e da permissão escolhida.
+- O compartilhamento de tela exige HTTPS e um navegador compatível. No celular, a captura de tela pode ter limitações.
+- Teste primeiro com duas abas/dispositivos. Não considere produção garantida antes de validar no seu plano Netlify.
+
+PRIVACIDADE
+A tela só começa a ser compartilhada depois que o transmissor escolhe a tela/janela e confirma no aviso do navegador. Não compartilhe janelas com dados privados.

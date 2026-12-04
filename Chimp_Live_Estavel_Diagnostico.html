@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#090909">
+<title>Chimp Live</title>
+<style>
+:root{--o:#ff7417;--p:#151515}*{box-sizing:border-box}
+body{margin:0;background:#090909;color:#fff;font:16px Arial}
+header{padding:18px 5%;display:flex;justify-content:space-between;border-bottom:1px solid #292929}
+.logo{font-size:25px;font-weight:900}.logo span{color:var(--o)}
+main{max-width:1100px;margin:24px auto;padding:0 14px;display:grid;grid-template-columns:2fr 1fr;gap:16px}
+.card{background:var(--p);border:1px solid #292929;border-radius:16px;overflow:hidden;min-width:0}
+.status{padding:14px;border-bottom:1px solid #292929;display:flex;gap:9px;align-items:center}
+.dot{width:9px;height:9px;border-radius:50%;background:#777}.dot.live{background:red}
+.video{aspect-ratio:16/9;background:#050505;display:grid;place-items:center}
+video{width:100%;height:100%;object-fit:contain;display:none}
+.offline{text-align:center;color:#aaa}.offline strong{display:block;color:#fff;font-size:25px;margin-bottom:8px}
+.controls{padding:15px;display:flex;gap:10px;flex-wrap:wrap}
+button{border:0;border-radius:10px;padding:13px 16px;font-weight:bold;background:var(--o);cursor:pointer}
+button.secondary{background:#333;color:#fff}button:disabled{opacity:.5}
+.note{font-size:12px;color:#aaa;line-height:1.5;padding:0 15px 14px}
+.chat{height:100%;min-height:380px;display:flex;flex-direction:column}
+.chat h2{font-size:17px;padding:16px;margin:0;border-bottom:1px solid #292929}
+#messages{flex:1;min-height:230px;overflow:auto;padding:12px}
+.msg{background:#222;padding:9px;margin-bottom:8px;border-radius:8px;overflow-wrap:anywhere}
+.msg b{color:var(--o)}form{display:flex;gap:7px;padding:11px;border-top:1px solid #292929}
+input{width:100%;min-width:0;flex:1;background:#090909;border:1px solid #383838;border-radius:9px;padding:11px;color:#fff}
+#diagnostic{margin:0 15px 14px;padding:10px;border:1px solid #383838;border-radius:8px;color:#bbb;font-size:12px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere}
+@media(max-width:760px){main{grid-template-columns:1fr}.chat{height:360px}header{padding:15px}}
+</style>
+</head>
+<body>
+<header><div class="logo">CHIMP <span>LIVE</span></div><div id="head">● OFFLINE</div></header>
+<main>
+<section class="card">
+  <div class="status"><i id="dot" class="dot"></i><b id="label">Não estou em live :(</b><span id="count" style="margin-left:auto;color:#aaa">0 espectadores</span></div>
+  <div class="video"><video id="vid" autoplay playsinline controls></video><div id="off" class="offline"><strong>Não estou em live :(</strong>Volte mais tarde para assistir!</div></div>
+  <div class="controls" id="controls" hidden><button id="start">▶ INICIAR LIVE</button><button id="stop" class="secondary" disabled>■ ENCERRAR LIVE</button></div>
+  <div class="note" id="hint" hidden>Use Chrome ou Edge atualizado em um endereço HTTPS. Ao escolher compartilhar, selecione a tela inteira. Não feche esta aba. O servidor WebSocket em /ws precisa estar publicado e funcionando.</div>
+  <pre id="diagnostic" hidden></pre>
+</section>
+<aside class="card chat">
+  <h2>💬 Chat ao vivo</h2><div id="messages"></div>
+  <form id="form"><input id="name" value="Visitante" maxlength="24" aria-label="Nome"><input id="message" placeholder="Escreva uma mensagem..." maxlength="300" required><button>Enviar</button></form>
+</aside>
+</main>
+<script>
+(()=>{
+const $=id=>document.getElementById(id);
+const host=new URLSearchParams(location.search).has('host');
+$('controls').hidden=!host;$('hint').hidden=!host;$('diagnostic').hidden=!host;
+let ws=null,stream=null,retryTimer=null,retryDelay=1000,manualStop=false,starting=false;
+const peers=new Map(),iceQueue=new Map(),vid=$('vid');
+function log(message){
+  const line=new Date().toLocaleTimeString()+' — '+message;
+  if(host){$('diagnostic').textContent=(line+'\n'+$('diagnostic').textContent).slice(0,3500)}
+  console.log('[Chimp Live]',line);
+}
+function setStatus(live){
+  $('off').style.display=live?'none':'block';vid.style.display=live?'block':'none';
+  $('dot').classList.toggle('live',live);
+  $('label').textContent=live?'AO VIVO':'Não estou em live :(';
+  $('head').textContent=live?'● AO VIVO':'● OFFLINE';
+}
+function send(data){
+  if(ws && ws.readyState===WebSocket.OPEN){try{ws.send(JSON.stringify(data));return true}catch(e){log('Falha ao enviar pelo servidor: '+e.message)}}
+  return false;
+}
+function connect(){
+  if(ws && (ws.readyState===WebSocket.OPEN||ws.readyState===WebSocket.CONNECTING))return;
+  const proto=location.protocol==='https:'?'wss:':'ws:';
+  const url=proto+'//'+location.host+location.pathname.replace(/\/?$/,'/')+'ws';
+  log('Conectando ao servidor: '+url);
+  try{ws=new WebSocket(url)}catch(e){log('Não foi possível criar WebSocket: '+e.message);scheduleReconnect();return}
+  ws.onopen=()=>{
+    retryDelay=1000;log('Servidor conectado.');
+    send({type:'hello',role:host?'host':'viewer'});
+    // Se a captura ainda estiver ativa após uma queda de rede, anuncia a live novamente.
+    if(host && stream && stream.getVideoTracks().some(t=>t.readyState==='live')){
+      send({type:'start'});log('Transmissão ativa anunciada novamente ao servidor.');
+    }
+  };
+  ws.onmessage=async event=>{
+    let m;try{m=JSON.parse(event.data)}catch{log('Mensagem inválida recebida do servidor.');return}
+    try{
+      if(m.type==='welcome'){
+        if(!host)setStatus(!!m.live);
+        if(m.live&&!host)send({type:'join'});
+      }
+      if(m.type==='live'){
+        if(!host)setStatus(!!m.value);
+        if(m.value&&!host)send({type:'join'});
+        if(!m.value&&!host){vid.srcObject=null;closePeers()}
+      }
+      if(m.type==='count')$('count').textContent=m.count+' espectador(es)';
+      if(m.type==='chat')add(m.name,m.text);
+      if(m.type==='viewer-joined'&&host)await makeOffer(m.id);
+      if(m.type==='signal'){
+        if(host){const p=peers.get(m.from);if(p)await handleSignal(p,m.data,m.from)}
+        else if(m.data.type==='offer')await makeAnswer(m.from,m.data);
+        else{const p=peers.get(m.from);if(p)await handleSignal(p,m.data,m.from)}
+      }
+    }catch(e){log('Erro ao processar mensagem do servidor: '+e.message)}
+  };
+  ws.onerror=()=>log('Erro no WebSocket. Verifique se o backend /ws está funcionando.');
+  ws.onclose=event=>{
+    log('WebSocket desconectado (código '+event.code+'). A captura de tela será mantida se ainda estiver ativa.');
+    if(!host)setStatus(false);
+    scheduleReconnect();
+  };
+}
+function scheduleReconnect(){
+  if(retryTimer)return;
+  retryTimer=setTimeout(()=>{retryTimer=null;connect()},retryDelay);
+  retryDelay=Math.min(retryDelay*2,15000);
+}
+function add(name,text){
+  const d=document.createElement('div'),b=document.createElement('b'),s=document.createElement('span');
+  d.className='msg';b.textContent=(name||'Visitante')+': ';s.textContent=text||'';
+  d.append(b,s);$('messages').append(d);$('messages').scrollTop=$('messages').scrollHeight;
+}
+function closePeers(){peers.forEach(p=>p.close());peers.clear();iceQueue.clear()}
+function makePeer(id){
+  const p=new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});
+  peers.set(id,p);
+  p.onicecandidate=e=>{if(e.candidate)send({type:'signal',to:id,data:{type:'candidate',candidate:e.candidate}})};
+  p.onconnectionstatechange=()=>log('WebRTC com '+id+': '+p.connectionState);
+  return p;
+}
+async function makeOffer(id){
+  if(!stream || !stream.getVideoTracks().some(t=>t.readyState==='live')){log('Espectador entrou, mas não há captura de vídeo ativa.');return}
+  const p=makePeer(id);
+  stream.getTracks().forEach(track=>p.addTrack(track,stream));
+  const offer=await p.createOffer();await p.setLocalDescription(offer);
+  send({type:'signal',to:id,data:{type:'offer',sdp:p.localDescription.sdp}});
+}
+async function makeAnswer(id,data){
+  const p=makePeer(id);
+  p.ontrack=e=>{vid.srcObject=e.streams[0];vid.play().catch(()=>{});setStatus(true)};
+  await p.setRemoteDescription({type:'offer',sdp:data.sdp});
+  const answer=await p.createAnswer();await p.setLocalDescription(answer);
+  send({type:'signal',to:id,data:{type:'answer',sdp:p.localDescription.sdp}});
+  for(const c of iceQueue.get(id)||[])await p.addIceCandidate(c);
+  iceQueue.delete(id);
+}
+async function handleSignal(p,data,id){
+  if(data.type==='answer')await p.setRemoteDescription({type:'answer',sdp:data.sdp});
+  if(data.type==='candidate'){
+    if(p.remoteDescription)await p.addIceCandidate(data.candidate);
+    else{const q=iceQueue.get(id)||[];q.push(data.candidate);iceQueue.set(id,q)}
+  }
+}
+async function start(){
+  if(starting||stream)return;
+  if(!navigator.mediaDevices?.getDisplayMedia){alert('Este navegador não oferece captura de tela. Use Chrome ou Edge atualizado em HTTPS.');return}
+  starting=true;manualStop=false;
+  try{
+    log('Solicitando compartilhamento de tela...');
+    const captured=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:{ideal:30,max:30}},audio:true});
+    const track=captured.getVideoTracks()[0];
+    if(!track)throw new Error('O navegador não forneceu uma faixa de vídeo.');
+    stream=captured;vid.srcObject=stream;vid.muted=true;vid.play().catch(()=>{});
+    setStatus(true);$('start').disabled=true;$('stop').disabled=false;
+    log('Captura iniciada. Faixa de vídeo: '+track.readyState+'.');
+    track.onended=()=>{log('O navegador informou que o compartilhamento de tela terminou (evento ended).');stop(true)};
+    track.onmute=()=>log('A faixa de vídeo foi pausada/mutada pelo navegador.');
+    track.onunmute=()=>log('A faixa de vídeo voltou a transmitir.');
+    track.onmute=()=>log('A faixa de vídeo foi pausada/mutada pelo navegador.');
+    // Dá tempo para a conexão abrir; se já estiver aberta, o anúncio é imediato.
+    const announce=()=>{if(stream===captured)send({type:'start'})};
+    if(ws&&ws.readyState===WebSocket.OPEN)announce();
+    else{
+      const wait=setInterval(()=>{if(!stream||stream!==captured){clearInterval(wait);return}
+        if(ws&&ws.readyState===WebSocket.OPEN){clearInterval(wait);announce()}
+      },300);
+      setTimeout(()=>clearInterval(wait),15000);
+    }
+  }catch(e){
+    log('Falha ao iniciar captura: '+(e.name||'Erro')+' — '+e.message);
+    alert('Não foi possível iniciar a transmissão: '+e.message);
+  }finally{starting=false}
+}
+function stop(fromBrowser=false){
+  if(!stream)return;
+  const old=stream;stream=null;
+  old.getTracks().forEach(t=>{t.onended=null;t.stop()});
+  closePeers();vid.srcObject=null;send({type:'stop'});setStatus(false);
+  $('start').disabled=false;$('stop').disabled=true;
+  log(fromBrowser?'Compartilhamento encerrado pelo navegador/sistema.':'Transmissão encerrada pelo botão.');
+}
+$('start').addEventListener('click',start);
+$('stop').addEventListener('click',()=>stop(false));
+$('form').addEventListener('submit',e=>{
+  e.preventDefault();const message=$('message').value.trim();if(!message)return;
+  if(send({type:'chat',name:$('name').value.trim()||'Visitante',text:message}))$('message').value='';
+  else log('Chat não enviado: servidor desconectado.');
+});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&(!ws||ws.readyState===WebSocket.CLOSED))connect()});
+window.addEventListener('beforeunload',()=>{if(host&&stream)send({type:'stop'});clearTimeout(retryTimer)});
+connect();
+})();
+</script>
+</body>
+</html>
